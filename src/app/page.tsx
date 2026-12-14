@@ -6,6 +6,7 @@ import {
   KeyRound,
   Regex,
   ArrowRight,
+  Video,
 } from "lucide-react";
 
 const tools = [
@@ -32,6 +33,12 @@ const tools = [
     description: "Create, test and understand regular expressions.",
     href: "/rgx-generator",
     icon: Regex,
+  },
+  {
+    title: "Screen Recorder",
+    description: "Record, trim and export your screen locally.",
+    href: "/screen-recorder",
+    icon: Video,
   },
 ];
 

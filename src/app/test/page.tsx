@@ -2,180 +2,361 @@
 
 import { useState } from "react";
 
+// ============================================================
+// BASE64 → BYTES
+// ============================================================
+
 function base64ToBytes(value: string): Uint8Array {
-  const normalized = value.trim();
+  const cleaned = value.trim();
 
-  // Convert URL-safe Base64 if necessary
-  const base64 = normalized
-    .replace(/-/g, "+")
-    .replace(/_/g, "/");
-
-  const padded =
-    base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-
-  const binary = atob(padded);
-
-  const bytes = new Uint8Array(binary.length);
-
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  if (!cleaned) {
+    throw new Error("Base64 value is empty.");
   }
 
-  return bytes;
-}
-
-function normalizeKey(value: string): Uint8Array {
-  const trimmed = value.trim();
-
-  /*
-   * First try Base64.
-   *
-   * This supports keys like:
-   * 5NHt4yrm0S+Dh...
-   */
   try {
-    const bytes = base64ToBytes(trimmed);
+    const binary = atob(cleaned);
 
-    if (
-      bytes.length === 16 ||
-      bytes.length === 24 ||
-      bytes.length === 32
-    ) {
-      return bytes;
+    const bytes = new Uint8Array(binary.length);
+
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
     }
-  } catch {
-    // Not Base64, continue below.
-  }
 
-  /*
-   * Otherwise treat the key as UTF-8.
-   *
-   * Valid AES key sizes:
-   * 16 bytes = AES-128
-   * 24 bytes = AES-192
-   * 32 bytes = AES-256
-   */
-  return new TextEncoder().encode(trimmed);
+    return bytes;
+  } catch {
+    throw new Error("Invalid Base64 value.");
+  }
 }
 
-export default function AESGCMDecryptor() {
+// ============================================================
+// BYTES → BASE64
+// ============================================================
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+
+  return btoa(binary);
+}
+
+// ============================================================
+// UINT8ARRAY → ARRAYBUFFER
+// Fixes newer TypeScript DOM BufferSource errors
+// ============================================================
+
+function toArrayBuffer(
+  bytes: Uint8Array
+): ArrayBuffer {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  ) as ArrayBuffer;
+}
+
+// ============================================================
+// AES-GCM TOOL
+// ============================================================
+
+export default function AESGCMTool() {
+  const [text, setText] = useState(
+    `{
+  "name": "John Doe",
+  "email": "john@example.com",
+  "role": "admin"
+}`
+  );
+
   const [key, setKey] = useState("");
-  const [encryptedText, setEncryptedText] = useState("");
+  const [iv, setIv] = useState("");
+  const [ciphertext, setCiphertext] = useState("");
+  const [authTag, setAuthTag] = useState("");
+  const [encryptedPayload, setEncryptedPayload] =
+    useState("");
+
+  const [decryptKey, setDecryptKey] =
+    useState("");
+
+  const [decryptPayload, setDecryptPayload] =
+    useState("");
 
   const [decryptedText, setDecryptedText] =
     useState("");
 
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
 
-  const decrypt = async () => {
-    setError("");
-    setDecryptedText("");
+  // ============================================================
+  // ENCRYPT
+  // ============================================================
 
-    if (!key.trim()) {
-      setError("Enter the decryption key.");
-      return;
-    }
-
-    if (!encryptedText.trim()) {
-      setError("Enter the encrypted payload.");
-      return;
-    }
-
-    setLoading(true);
-
+  const encrypt = async () => {
     try {
-      /*
-       * ------------------------------------
-       * 1. Decode encrypted payload
-       * ------------------------------------
-       *
-       * Format produced by your backend:
-       *
-       * IV (12 bytes)
-       * +
-       * Ciphertext
-       * +
-       * Authentication Tag (16 bytes)
-       *
-       * Everything is Base64 encoded.
-       */
-      const combinedData =
-        base64ToBytes(encryptedText);
+      setError("");
 
-      /*
-       * AES-GCM uses a 12-byte IV
-       * in your implementation.
-       */
-      const IV_LENGTH = 12;
+      setKey("");
+      setIv("");
+      setCiphertext("");
+      setAuthTag("");
+      setEncryptedPayload("");
+      setDecryptedText("");
 
-      /*
-       * GCM authentication tag is
-       * 128 bits = 16 bytes.
-       */
+      // Generate AES-256 key
+      const cryptoKey =
+        await crypto.subtle.generateKey(
+          {
+            name: "AES-GCM",
+            length: 256,
+          },
+          true,
+          ["encrypt", "decrypt"]
+        );
+
+      // Export key
+      const rawKey =
+        await crypto.subtle.exportKey(
+          "raw",
+          cryptoKey
+        );
+
+      const keyBytes =
+        new Uint8Array(rawKey);
+
+      // Generate 12-byte GCM IV
+      const ivBytes =
+        crypto.getRandomValues(
+          new Uint8Array(12)
+        );
+
+      // Convert plaintext to UTF-8
+      const plaintextBytes =
+        new TextEncoder().encode(text);
+
+      // Encrypt
+      //
+      // Web Crypto returns:
+      //
+      // Ciphertext + Authentication Tag
+      //
+
+      const encryptedBuffer =
+        await crypto.subtle.encrypt(
+          {
+            name: "AES-GCM",
+            iv: toArrayBuffer(ivBytes),
+            tagLength: 128,
+          },
+          cryptoKey,
+          toArrayBuffer(plaintextBytes)
+        );
+
+      const encryptedBytes =
+        new Uint8Array(encryptedBuffer);
+
+      // Last 16 bytes = authentication tag
       const AUTH_TAG_LENGTH = 16;
 
       if (
-        combinedData.length <=
-        IV_LENGTH + AUTH_TAG_LENGTH
+        encryptedBytes.length <
+        AUTH_TAG_LENGTH
+      ) {
+        throw new Error(
+          "Invalid AES-GCM encryption result."
+        );
+      }
+
+      const ciphertextBytes =
+        encryptedBytes.slice(
+          0,
+          encryptedBytes.length -
+            AUTH_TAG_LENGTH
+        );
+
+      const authTagBytes =
+        encryptedBytes.slice(
+          encryptedBytes.length -
+            AUTH_TAG_LENGTH
+        );
+
+      // ========================================================
+      // CREATE:
+      //
+      // IV + Ciphertext + Authentication Tag
+      // ========================================================
+
+      const combined =
+        new Uint8Array(
+          ivBytes.length +
+            ciphertextBytes.length +
+            authTagBytes.length
+        );
+
+      combined.set(ivBytes, 0);
+
+      combined.set(
+        ciphertextBytes,
+        ivBytes.length
+      );
+
+      combined.set(
+        authTagBytes,
+        ivBytes.length +
+          ciphertextBytes.length
+      );
+
+      // ========================================================
+      // BASE64
+      // ========================================================
+
+      const keyBase64 =
+        bytesToBase64(keyBytes);
+
+      const ivBase64 =
+        bytesToBase64(ivBytes);
+
+      const ciphertextBase64 =
+        bytesToBase64(
+          ciphertextBytes
+        );
+
+      const authTagBase64 =
+        bytesToBase64(
+          authTagBytes
+        );
+
+      const payloadBase64 =
+        bytesToBase64(combined);
+
+      // ========================================================
+      // OUTPUT
+      // ========================================================
+
+      setKey(keyBase64);
+      setIv(ivBase64);
+      setCiphertext(
+        ciphertextBase64
+      );
+      setAuthTag(
+        authTagBase64
+      );
+      setEncryptedPayload(
+        payloadBase64
+      );
+
+      // Automatically put values into decrypt section
+      setDecryptKey(keyBase64);
+      setDecryptPayload(
+        payloadBase64
+      );
+
+    } catch (err) {
+      console.error(err);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Encryption failed."
+      );
+    }
+  };
+
+  // ============================================================
+  // DECRYPT
+  // ============================================================
+
+  const decrypt = async () => {
+    try {
+      setError("");
+      setDecryptedText("");
+
+      if (!decryptKey.trim()) {
+        throw new Error(
+          "Enter the AES-256 key."
+        );
+      }
+
+      if (!decryptPayload.trim()) {
+        throw new Error(
+          "Enter the encrypted payload."
+        );
+      }
+
+      // ========================================================
+      // DECODE KEY
+      // ========================================================
+
+      const keyBytes =
+        base64ToBytes(decryptKey);
+
+      // AES-256 = 32 bytes
+
+      if (keyBytes.length !== 32) {
+        throw new Error(
+          `Invalid AES-256 key. Expected 32 bytes, received ${keyBytes.length} bytes.`
+        );
+      }
+
+      // ========================================================
+      // DECODE PAYLOAD
+      // ========================================================
+
+      const payloadBytes =
+        base64ToBytes(
+          decryptPayload
+        );
+
+      /*
+       * Payload:
+       *
+       * [12 byte IV]
+       * [ciphertext]
+       * [16 byte authentication tag]
+       */
+
+      const IV_LENGTH = 12;
+      const TAG_LENGTH = 16;
+
+      if (
+        payloadBytes.length <=
+        IV_LENGTH + TAG_LENGTH
       ) {
         throw new Error(
           "Encrypted payload is too short."
         );
       }
 
-      /*
-       * ------------------------------------
-       * 2. Extract IV
-       * ------------------------------------
-       */
-      const iv = combinedData.slice(
-        0,
-        IV_LENGTH
-      );
+      // ========================================================
+      // EXTRACT IV
+      // ========================================================
 
-      /*
-       * ------------------------------------
-       * 3. Extract ciphertext + auth tag
-       * ------------------------------------
-       *
-       * Web Crypto expects the GCM
-       * authentication tag to remain
-       * attached to the ciphertext.
-       */
-      const encryptedData =
-        combinedData.slice(IV_LENGTH);
-
-      /*
-       * ------------------------------------
-       * 4. Decode AES key
-       * ------------------------------------
-       */
-      const keyBytes = normalizeKey(key);
-
-      if (
-        keyBytes.length !== 16 &&
-        keyBytes.length !== 24 &&
-        keyBytes.length !== 32
-      ) {
-        throw new Error(
-          "Invalid AES key. Use a 16, 24, or 32-byte key."
+      const ivBytes =
+        payloadBytes.slice(
+          0,
+          IV_LENGTH
         );
-      }
 
-      /*
-       * ------------------------------------
-       * 5. Import AES key
-       * ------------------------------------
-       */
+      // ========================================================
+      // EXTRACT CIPHERTEXT + TAG
+      //
+      // Web Crypto wants:
+      //
+      // Ciphertext + Auth Tag
+      // ========================================================
+
+      const encryptedBytes =
+        payloadBytes.slice(
+          IV_LENGTH
+        );
+
+      // ========================================================
+      // IMPORT AES KEY
+      // ========================================================
+
       const cryptoKey =
         await crypto.subtle.importKey(
           "raw",
-          keyBytes.buffer.slice(
-            keyBytes.byteOffset,
-            keyBytes.byteOffset +
-              keyBytes.byteLength
-          ) as ArrayBuffer,
+          toArrayBuffer(keyBytes),
           {
             name: "AES-GCM",
           },
@@ -183,468 +364,367 @@ export default function AESGCMDecryptor() {
           ["decrypt"]
         );
 
-      /*
-       * ------------------------------------
-       * 6. Decrypt
-       * ------------------------------------
-       *
-       * Important:
-       *
-       * encryptedData =
-       *
-       * ciphertext + authentication tag
-       *
-       * Web Crypto validates the tag
-       * automatically.
-       */
+      // ========================================================
+      // DECRYPT
+      // ========================================================
+
       const decryptedBuffer =
         await crypto.subtle.decrypt(
           {
             name: "AES-GCM",
-            iv: iv.buffer.slice(
-              iv.byteOffset,
-              iv.byteOffset + iv.byteLength
-            ) as ArrayBuffer,
+            iv: toArrayBuffer(ivBytes),
             tagLength: 128,
           },
           cryptoKey,
-          encryptedData.buffer.slice(
-            encryptedData.byteOffset,
-            encryptedData.byteOffset +
-              encryptedData.byteLength
-          ) as ArrayBuffer
+          toArrayBuffer(
+            encryptedBytes
+          )
         );
 
-      /*
-       * ------------------------------------
-       * 7. Convert bytes to text
-       * ------------------------------------
-       */
-      const plaintext =
+      // ========================================================
+      // BYTES → UTF-8 TEXT
+      // ========================================================
+
+      const decrypted =
         new TextDecoder().decode(
           decryptedBuffer
         );
 
-      setDecryptedText(plaintext);
+      // ========================================================
+      // OPTIONAL JSON FORMATTING
+      // ========================================================
+
+      try {
+        const parsed =
+          JSON.parse(decrypted);
+
+        setDecryptedText(
+          JSON.stringify(
+            parsed,
+            null,
+            2
+          )
+        );
+      } catch {
+        // If plaintext isn't JSON,
+        // show it as normal text.
+        setDecryptedText(
+          decrypted
+        );
+      }
+
     } catch (err) {
       console.error(err);
 
       setError(
-        "Decryption failed. Check the key and encrypted payload."
+        err instanceof Error
+          ? err.message
+          : "Decryption failed. Check key and payload."
       );
-    } finally {
-      setLoading(false);
     }
   };
 
-  const clearAll = () => {
-    setKey("");
-    setEncryptedText("");
-    setDecryptedText("");
-    setError("");
-  };
+  // ============================================================
+  // UI
+  // ============================================================
 
   return (
-    <main className="min-h-screen bg-[#08090c] px-4 py-6 text-white">
+    <main className="min-h-screen bg-[#08090c] p-6 text-white">
       <div className="mx-auto max-w-5xl">
-        {/* Header */}
 
-        <div className="mb-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-semibold tracking-tight">
-                AES-GCM Decrypter
-              </h1>
+        <h1 className="text-2xl font-semibold">
+          AES-256-GCM Tool
+        </h1>
 
-              <p className="mt-1 text-sm text-neutral-500">
-                Decrypt a Base64 AES-GCM payload
-                using your secret key.
-              </p>
-            </div>
+        <p className="mt-1 text-sm text-neutral-500">
+          Encrypt and decrypt Base64 AES-GCM
+          payloads.
+        </p>
 
-            <button
-              type="button"
-              onClick={clearAll}
-              className="
-                rounded-lg
-                border border-white/[0.08]
-                bg-white/[0.03]
-                px-3
-                py-2
-                text-xs
-                text-neutral-400
-                transition
-                hover:bg-white/[0.06]
-                hover:text-white
-              "
-            >
-              Clear
-            </button>
-          </div>
-        </div>
+        {/* ================================================== */}
+        {/* ENCRYPTION */}
+        {/* ================================================== */}
 
-        {/* Info */}
+        <section className="mt-8">
 
-        <div
-          className="
-            mb-5
-            rounded-xl
-            border border-violet-400/10
-            bg-violet-400/[0.04]
-            px-4
-            py-3
-          "
-        >
-          <div className="flex gap-3">
-            <div className="mt-0.5 text-violet-400">
-              AES-GCM
-            </div>
-
-            <div>
-              <p className="text-sm font-medium text-violet-200">
-                Automatic IV handling
-              </p>
-
-              <p className="mt-1 text-xs leading-5 text-neutral-500">
-                The first 12 bytes of the encrypted
-                payload are automatically used as the
-                IV. The remaining data contains the
-                ciphertext and authentication tag.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Key */}
-
-        <section
-          className="
-            overflow-hidden
-            rounded-2xl
-            border border-white/[0.08]
-            bg-[#0b0c10]
-          "
-        >
-          <div
-            className="
-              border-b
-              border-white/[0.06]
-              bg-white/[0.025]
-              px-4
-              py-3
-            "
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-medium text-white">
-                  Decryption Key
-                </h2>
-
-                <p className="mt-0.5 text-[11px] text-neutral-600">
-                  Base64 or raw UTF-8 AES key
-                </p>
-              </div>
-
-              <span className="rounded-md bg-emerald-400/10 px-2 py-1 font-mono text-[10px] text-emerald-400">
-                AES-GCM
-              </span>
-            </div>
-          </div>
-
-          <div className="p-4">
-            <input
-              type="password"
-              value={key}
-              onChange={(e) => {
-                setKey(e.target.value);
-                setError("");
-              }}
-              placeholder="Enter AES decryption key..."
-              autoComplete="off"
-              className="
-                w-full
-                rounded-xl
-                border border-white/[0.08]
-                bg-black/30
-                px-4
-                py-3
-                font-mono
-                text-sm
-                text-emerald-300
-                outline-none
-                placeholder:text-neutral-700
-                focus:border-violet-400/40
-                focus:ring-1
-                focus:ring-violet-400/20
-              "
-            />
-          </div>
-        </section>
-
-        {/* Encrypted payload */}
-
-        <section
-          className="
-            mt-4
-            overflow-hidden
-            rounded-2xl
-            border border-white/[0.08]
-            bg-[#0b0c10]
-          "
-        >
-          <div
-            className="
-              border-b
-              border-white/[0.06]
-              bg-white/[0.025]
-              px-4
-              py-3
-            "
-          >
-            <h2 className="text-sm font-medium text-white">
-              Encrypted Payload
+          <div className="mb-4">
+            <h2 className="text-lg font-medium">
+              Encryption
             </h2>
 
-            <p className="mt-0.5 text-[11px] text-neutral-600">
-              Base64 encoded: IV + ciphertext +
-              authentication tag
+            <p className="text-xs text-neutral-600">
+              AES-256-GCM automatically generates
+              a random 12-byte IV.
             </p>
           </div>
 
-          <div className="p-4">
-            <textarea
-              value={encryptedText}
-              onChange={(e) => {
-                setEncryptedText(
-                  e.target.value
-                );
-                setError("");
-              }}
-              placeholder="Paste encrypted Base64 payload..."
-              spellCheck={false}
-              className="
-                h-40
-                w-full
-                resize-none
-                rounded-xl
-                border border-white/[0.08]
-                bg-black/30
-                p-4
-                font-mono
-                text-xs
-                leading-6
-                text-cyan-300
-                outline-none
-                placeholder:text-neutral-700
-                focus:border-violet-400/40
-                focus:ring-1
-                focus:ring-violet-400/20
-              "
-            />
-          </div>
+          <label className="mb-2 block text-xs text-neutral-500">
+            Plain Text
+          </label>
+
+          <textarea
+            value={text}
+            onChange={(e) =>
+              setText(e.target.value)
+            }
+            className="
+              h-40
+              w-full
+              resize-none
+              rounded-xl
+              border
+              border-white/[0.08]
+              bg-black/30
+              p-4
+              font-mono
+              text-sm
+              outline-none
+              focus:border-violet-500/50
+            "
+          />
+
+          <button
+            onClick={encrypt}
+            className="
+              mt-4
+              w-full
+              rounded-xl
+              bg-violet-500
+              px-5
+              py-3
+              text-sm
+              font-medium
+              hover:bg-violet-400
+            "
+          >
+            Encrypt Text
+          </button>
+
         </section>
 
-        {/* Error */}
+        {/* ================================================== */}
+        {/* ENCRYPTION OUTPUT */}
+        {/* ================================================== */}
+
+        <section className="mt-8 space-y-4">
+
+          <Output
+            title="AES-256 Key"
+            value={key}
+          />
+
+          <Output
+            title="Nonce / IV"
+            value={iv}
+          />
+
+          <Output
+            title="Ciphertext"
+            value={ciphertext}
+          />
+
+          <Output
+            title="Authentication Tag"
+            value={authTag}
+          />
+
+          <Output
+            title="Combined Encrypted Payload"
+            value={encryptedPayload}
+          />
+
+        </section>
+
+        {/* ================================================== */}
+        {/* DECRYPTION */}
+        {/* ================================================== */}
+
+        <section className="mt-12">
+
+          <div className="mb-4">
+            <h2 className="text-lg font-medium">
+              Decryption
+            </h2>
+
+            <p className="text-xs text-neutral-600">
+              Payload format:
+              IV + Ciphertext + Authentication Tag
+            </p>
+          </div>
+
+          {/* KEY */}
+
+          <label className="mb-2 block text-xs text-neutral-500">
+            AES-256 Key
+          </label>
+
+          <textarea
+            value={decryptKey}
+            onChange={(e) =>
+              setDecryptKey(
+                e.target.value
+              )
+            }
+            placeholder="Paste Base64 AES-256 key..."
+            className="
+              h-24
+              w-full
+              resize-none
+              rounded-xl
+              border
+              border-white/[0.08]
+              bg-black/30
+              p-4
+              font-mono
+              text-xs
+              text-emerald-300
+              outline-none
+              focus:border-violet-500/50
+            "
+          />
+
+          {/* PAYLOAD */}
+
+          <label className="mb-2 mt-4 block text-xs text-neutral-500">
+            Encrypted Payload
+          </label>
+
+          <textarea
+            value={decryptPayload}
+            onChange={(e) =>
+              setDecryptPayload(
+                e.target.value
+              )
+            }
+            placeholder="Paste Base64 encrypted payload..."
+            className="
+              h-36
+              w-full
+              resize-none
+              rounded-xl
+              border
+              border-white/[0.08]
+              bg-black/30
+              p-4
+              font-mono
+              text-xs
+              text-emerald-300
+              outline-none
+              focus:border-violet-500/50
+            "
+          />
+
+          <button
+            onClick={decrypt}
+            className="
+              mt-4
+              w-full
+              rounded-xl
+              border
+              border-emerald-400/20
+              bg-emerald-500/10
+              px-5
+              py-3
+              text-sm
+              font-medium
+              text-emerald-300
+              hover:bg-emerald-500/20
+            "
+          >
+            Decrypt Payload
+          </button>
+
+        </section>
+
+        {/* ================================================== */}
+        {/* ERROR */}
+        {/* ================================================== */}
 
         {error && (
           <div
             className="
-              mt-4
+              mt-6
               rounded-xl
-              border border-red-400/10
-              bg-red-400/[0.04]
-              px-4
-              py-3
-              text-xs
+              border
+              border-red-500/20
+              bg-red-500/5
+              p-4
+              text-sm
               text-red-300
             "
           >
-            <span className="font-medium">
-              Decryption error:
-            </span>{" "}
             {error}
           </div>
         )}
 
-        {/* Button */}
+        {/* ================================================== */}
+        {/* DECRYPTED */}
+        {/* ================================================== */}
 
-        <button
-          type="button"
-          onClick={decrypt}
-          disabled={loading}
-          className="
-            mt-5
-            w-full
-            rounded-xl
-            bg-violet-500
-            px-5
-            py-3
-            text-sm
-            font-medium
-            text-white
-            shadow-lg
-            shadow-violet-500/10
-            transition
-            hover:bg-violet-400
-            disabled:cursor-not-allowed
-            disabled:opacity-50
-          "
-        >
-          {loading
-            ? "Decrypting..."
-            : "Decrypt Payload"}
-        </button>
+        <section className="mt-6">
 
-        {/* Result */}
+          <label className="mb-2 block text-xs text-neutral-500">
+            Decrypted Payload
+          </label>
 
-        <section
-          className="
-            mt-5
-            overflow-hidden
-            rounded-2xl
-            border border-white/[0.08]
-            bg-[#0b0c10]
-          "
-        >
-          <div
+          <pre
             className="
-              flex
-              items-center
-              justify-between
-              border-b
-              border-white/[0.06]
-              bg-white/[0.025]
-              px-4
-              py-3
+              min-h-[160px]
+              whitespace-pre-wrap
+              break-all
+              rounded-xl
+              border
+              border-white/[0.08]
+              bg-black/30
+              p-4
+              font-mono
+              text-sm
+              text-emerald-300
             "
           >
-            <div>
-              <h2 className="text-sm font-medium text-white">
-                Decrypted Payload
-              </h2>
+            {decryptedText || "—"}
+          </pre>
 
-              <p className="mt-0.5 text-[11px] text-neutral-600">
-                Plaintext returned by AES-GCM
-              </p>
-            </div>
-
-            {decryptedText && (
-              <button
-                type="button"
-                onClick={() =>
-                  navigator.clipboard.writeText(
-                    decryptedText
-                  )
-                }
-                className="
-                  rounded-lg
-                  border border-white/[0.08]
-                  px-3
-                  py-1.5
-                  text-[11px]
-                  text-neutral-400
-                  hover:bg-white/[0.05]
-                  hover:text-white
-                "
-              >
-                Copy
-              </button>
-            )}
-          </div>
-
-          <div className="min-h-[140px] p-4">
-            {decryptedText ? (
-              <pre
-                className="
-                  whitespace-pre-wrap
-                  break-words
-                  font-mono
-                  text-sm
-                  leading-6
-                  text-emerald-300
-                "
-              >
-                {decryptedText}
-              </pre>
-            ) : (
-              <div className="flex min-h-[108px] items-center justify-center text-xs text-neutral-700">
-                Decrypted payload will appear here
-              </div>
-            )}
-          </div>
         </section>
 
-        {/* Format */}
-
-        <div
-          className="
-            mt-5
-            rounded-xl
-            border border-white/[0.06]
-            bg-white/[0.015]
-            p-4
-          "
-        >
-          <p className="mb-3 text-xs font-medium text-neutral-400">
-            Expected payload format
-          </p>
-
-          <div className="overflow-x-auto rounded-lg bg-black/30 p-3">
-            <code className="whitespace-nowrap font-mono text-xs">
-              <span className="text-violet-400">
-                IV
-              </span>
-
-              <span className="text-neutral-600">
-                {" + "}
-              </span>
-
-              <span className="text-cyan-400">
-                Ciphertext
-              </span>
-
-              <span className="text-neutral-600">
-                {" + "}
-              </span>
-
-              <span className="text-amber-400">
-                Auth Tag
-              </span>
-
-              <span className="text-neutral-600">
-                {" → "}
-              </span>
-
-              <span className="text-emerald-400">
-                Base64
-              </span>
-            </code>
-          </div>
-
-          <div className="mt-3 grid gap-2 text-[11px] text-neutral-600 sm:grid-cols-3">
-            <span>
-              IV:{" "}
-              <strong className="text-neutral-400">
-                12 bytes
-              </strong>
-            </span>
-
-            <span>
-              Auth Tag:{" "}
-              <strong className="text-neutral-400">
-                16 bytes
-              </strong>
-            </span>
-
-            <span>
-              Padding:{" "}
-              <strong className="text-neutral-400">
-                None
-              </strong>
-            </span>
-          </div>
-        </div>
       </div>
     </main>
+  );
+}
+
+// ============================================================
+// OUTPUT COMPONENT
+// ============================================================
+
+function Output({
+  title,
+  value,
+}: {
+  title: string;
+  value: string;
+}) {
+  return (
+    <div>
+
+      <label className="mb-2 block text-xs text-neutral-500">
+        {title}
+      </label>
+
+      <div
+        className="
+          min-h-[52px]
+          rounded-xl
+          border
+          border-white/[0.08]
+          bg-black/30
+          p-4
+        "
+      >
+        <code className="block break-all font-mono text-xs text-emerald-300">
+          {value || "—"}
+        </code>
+      </div>
+
+    </div>
   );
 }

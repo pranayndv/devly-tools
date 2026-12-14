@@ -84,7 +84,21 @@ const defaultCommands: CommandItem[] = [
       "pattern",
       "regexp",
     ],
-  }
+  },
+  {
+    id: "screen-recorder",
+    title: "Screen Recorder",
+    description: "Record, trim, and export screen videos",
+    keywords: [
+      "screen",
+      "record",
+      "recorder",
+      "video",
+      "capture",
+      "trim",
+      "mute",
+    ],
+  },
 ];
 
 export default function CommandSearchWrapper({
